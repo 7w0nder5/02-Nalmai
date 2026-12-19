@@ -32,6 +32,7 @@ class HttpDivingFishClient:
             headers={"User-Agent": "Nalmai/0.1"},
         )
         self._music_data: list[dict[str, Any]] | None = None
+        self._music_data_task: asyncio.Task[list[dict[str, Any]]] | None = None
         self._cover_cache: OrderedDict[int, bytes] = OrderedDict()
         self._cover_tasks: dict[int, asyncio.Task[bytes | None]] = {}
         self._cover_cache_dir = cover_cache_dir
@@ -39,6 +40,8 @@ class HttpDivingFishClient:
 
     async def close(self) -> None:
         pending = list(self._cover_tasks.values())
+        if self._music_data_task is not None:
+            pending.append(self._music_data_task)
         for task in pending:
             task.cancel()
         if pending:
@@ -103,6 +106,20 @@ class HttpDivingFishClient:
     async def get_music_data(self) -> list[dict[str, Any]]:
         if self._music_data is not None:
             return self._music_data
+        task = self._music_data_task
+        if task is None:
+            task = asyncio.create_task(self._load_music_data())
+            self._music_data_task = task
+            task.add_done_callback(self._music_data_finished)
+        return await asyncio.shield(task)
+
+    def _music_data_finished(
+        self, task: asyncio.Task[list[dict[str, Any]]]
+    ) -> None:
+        if self._music_data_task is task:
+            self._music_data_task = None
+
+    async def _load_music_data(self) -> list[dict[str, Any]]:
         response = await self._request("GET", "/music_data")
         try:
             payload = response.json()
