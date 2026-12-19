@@ -116,8 +116,13 @@ class HttpDivingFishClient:
     def _music_data_finished(
         self, task: asyncio.Task[list[dict[str, Any]]]
     ) -> None:
-        if self._music_data_task is task:
-            self._music_data_task = None
+        try:
+            task.exception()
+        except asyncio.CancelledError:
+            pass
+        finally:
+            if self._music_data_task is task:
+                self._music_data_task = None
 
     async def _load_music_data(self) -> list[dict[str, Any]]:
         response = await self._request("GET", "/music_data")

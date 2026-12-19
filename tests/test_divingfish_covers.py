@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 
 import httpx
 import pytest
@@ -221,4 +222,45 @@ async def test_music_data_failure_is_not_cached(monkeypatch):
         assert await client.get_music_data() == []
         assert calls == 2
     finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_waiter_does_not_leave_an_unretrieved_music_error(monkeypatch):
+    client = HttpDivingFishClient(cover_cache_dir=None)
+    started = asyncio.Event()
+    release = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    unhandled = []
+    previous_handler = loop.get_exception_handler()
+
+    async def request(method, path, **kwargs):
+        started.set()
+        await release.wait()
+        raise NalmaiError("DIVINGFISH_TIMEOUT", "timeout")
+
+    monkeypatch.setattr(client, "_request", request)
+    loop.set_exception_handler(lambda _loop, context: unhandled.append(context))
+    shared = None
+    try:
+        waiter = asyncio.create_task(client.get_music_data())
+        await asyncio.wait_for(started.wait(), timeout=2)
+        shared = client._music_data_task
+        assert shared is not None
+        finished = asyncio.Event()
+        shared.add_done_callback(lambda _task: finished.set())
+        waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiter
+        release.set()
+        await asyncio.wait_for(finished.wait(), timeout=2)
+        assert client._music_data_task is None
+        del waiter
+        shared = None
+        gc.collect()
+        await asyncio.sleep(0)
+        assert unhandled == []
+    finally:
+        release.set()
+        loop.set_exception_handler(previous_handler)
         await client.close()
