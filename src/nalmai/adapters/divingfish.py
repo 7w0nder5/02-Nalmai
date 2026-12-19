@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any
 
 import httpx
@@ -11,6 +13,7 @@ from nalmai.models import UploadReceipt
 
 
 class HttpDivingFishClient:
+    max_cached_covers = 256
     base_url = "https://www.diving-fish.com/api/maimaidxprober"
     cover_sources = (
         "https://www.diving-fish.com/covers/{song_id:05d}.png",
@@ -29,11 +32,17 @@ class HttpDivingFishClient:
             headers={"User-Agent": "Nalmai/0.1"},
         )
         self._music_data: list[dict[str, Any]] | None = None
-        self._cover_cache: dict[int, bytes | None] = {}
+        self._cover_cache: OrderedDict[int, bytes] = OrderedDict()
+        self._cover_tasks: dict[int, asyncio.Task[bytes | None]] = {}
         self._cover_cache_dir = cover_cache_dir
         self._asset_semaphore = asyncio.Semaphore(6)
 
     async def close(self) -> None:
+        pending = list(self._cover_tasks.values())
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
         await self._client.aclose()
 
     async def get_records(self, import_token: str) -> dict[str, Any]:
@@ -112,31 +121,61 @@ class HttpDivingFishClient:
 
     async def get_cover(self, song_id: int) -> bytes | None:
         if song_id in self._cover_cache:
+            self._cover_cache.move_to_end(song_id)
             return self._cover_cache[song_id]
-        cache_path = (
+
+        task = self._cover_tasks.get(song_id)
+        if task is None:
+            task = asyncio.create_task(self._load_cover(song_id))
+            self._cover_tasks[song_id] = task
+            task.add_done_callback(lambda _: self._cover_tasks.pop(song_id, None))
+        # A cancelled B50 request must not cancel another player's download.
+        return await asyncio.shield(task)
+
+    async def _load_cover(self, song_id: int) -> bytes | None:
+        path = (
             self._cover_cache_dir / f"{song_id}.png"
             if self._cover_cache_dir is not None
             else None
         )
-        if cache_path is not None and cache_path.is_file():
-            result = await asyncio.to_thread(cache_path.read_bytes)
-            if result:
-                self._cover_cache[song_id] = result
-                return result
-
-        salt_id = "00" + f"{song_id:06d}"[2:]
         result = None
-        for template in self.cover_sources:
-            url = template.format(song_id=song_id, salt_id=salt_id)
-            result = await self._download_cover(url)
-            if result is not None:
-                break
+        if path is not None:
+            try:
+                result = await asyncio.to_thread(path.read_bytes)
+            except OSError:
+                pass  # A missing or inaccessible cache can be rebuilt from the network.
 
-        if result is not None and cache_path is not None:
-            await asyncio.to_thread(cache_path.parent.mkdir, parents=True, exist_ok=True)
-            await asyncio.to_thread(cache_path.write_bytes, result)
+        if not result:
+            salt_id = "00" + f"{song_id:06d}"[2:]
+            for template in self.cover_sources:
+                url = template.format(song_id=song_id, salt_id=salt_id)
+                result = await self._download_cover(url)
+                if result:
+                    break
+            if not result:
+                return None
+            if path is not None:
+                try:
+                    await asyncio.to_thread(self._save_cover, path, result)
+                except OSError:
+                    pass  # A read-only cache must not prevent rendering.
+
         self._cover_cache[song_id] = result
+        if len(self._cover_cache) > self.max_cached_covers:
+            self._cover_cache.popitem(last=False)
         return result
+
+    @staticmethod
+    def _save_cover(path: Path, content: bytes) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        output = NamedTemporaryFile(dir=path.parent, delete=False)
+        temp = Path(output.name)
+        try:
+            with output:
+                output.write(content)
+            temp.replace(path)
+        finally:
+            temp.unlink(missing_ok=True)
 
     async def _download_cover(self, url: str) -> bytes | None:
         for attempt in range(2):

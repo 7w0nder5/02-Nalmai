@@ -3,10 +3,13 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import math
 import time
 import uuid
+from collections import OrderedDict
 from datetime import UTC, datetime
 from typing import Awaitable, Callable
+from weakref import WeakValueDictionary
 
 from nalmai.errors import BindingRequired, NalmaiError
 from nalmai.models import (
@@ -24,6 +27,15 @@ from nalmai.ports import (
     DivingFishClient,
     JobRepository,
 )
+
+
+def _finite_score(value: object) -> bool:
+    if type(value) not in (int, float):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 class SyncService:
@@ -47,8 +59,9 @@ class SyncService:
         self._arcade = arcade
         self._hmac_key = hmac_key.encode("utf-8")
         self._idempotency_seconds = idempotency_seconds
-        self._locks: dict[str, asyncio.Lock] = {}
-        self._recent_digests: dict[str, float] = {}
+        self._locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+        self._digest_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+        self._recent_digests: OrderedDict[str, float] = OrderedDict()
 
     async def synchronize(
         self, platform_user_id: str, sgwc_credential: str
@@ -100,7 +113,9 @@ class SyncService:
     ) -> SyncResult:
 
         lock = self._locks.setdefault(platform_user_id, asyncio.Lock())
-        async with lock:
+        # Users have separate queues, but a credential can be submitted in two queues.
+        digest_lock = self._digest_locks.setdefault(digest, asyncio.Lock())
+        async with lock, digest_lock:
             binding = await self._bindings.get(platform_user_id)
             if binding is None:
                 raise BindingRequired()
@@ -146,23 +161,18 @@ class SyncService:
                 await self._jobs.save(job)
                 receipt = await self._divingfish.upload_records(import_token, records)
                 job.uploaded_count = receipt.affected
+                job.status = JobStatus.UPLOADED_UNVERIFIED
 
                 if receipt.affected != len(records):
-                    job.status = JobStatus.UPLOADED_UNVERIFIED
-                    job.error_code = "UPLOAD_COUNT_MISMATCH"
-                    job.finished_at = datetime.now(UTC)
-                    await self._jobs.save(job)
                     raise NalmaiError(
                         "UPLOAD_COUNT_MISMATCH",
                         "水鱼已处理部分成绩，但数量与提交数量不一致。",
                     )
 
+                # A failed readback must not trigger a second accepted write.
+                self._recent_digests[digest] = time.monotonic()
                 verified_payload = await self._divingfish.get_records(import_token)
                 if not self._uploaded_scores_are_visible(records, verified_payload):
-                    job.status = JobStatus.UPLOADED_UNVERIFIED
-                    job.error_code = "SCORE_VERIFY_FAILED"
-                    job.finished_at = datetime.now(UTC)
-                    await self._jobs.save(job)
                     raise NalmaiError(
                         "SCORE_VERIFY_FAILED",
                         "水鱼已接收上传，但重新读取时尚未确认新成绩，请稍后查询状态。",
@@ -173,10 +183,7 @@ class SyncService:
                 try:
                     await self._divingfish.query_b50(binding.divingfish_username)
                 except NalmaiError as exc:
-                    job.status = JobStatus.UPLOADED_UNVERIFIED
                     job.error_code = exc.code
-                    job.finished_at = datetime.now(UTC)
-                    await self._jobs.save(job)
                     raise NalmaiError(
                         "B50_VERIFY_FAILED",
                         "成绩已上传，但 B50 验证失败。",
@@ -185,7 +192,6 @@ class SyncService:
                 job.status = JobStatus.SUCCEEDED
                 job.finished_at = datetime.now(UTC)
                 await self._jobs.save(job)
-                self._recent_digests[digest] = time.monotonic()
                 return SyncResult(
                     job_id=job.id,
                     uploaded_count=job.uploaded_count,
@@ -193,12 +199,18 @@ class SyncService:
                     player_display_name=batch.player_display_name,
                     unavailable_fields=batch.unavailable_fields,
                 )
-            except NalmaiError as exc:
-                if job.status is not JobStatus.UPLOADED_UNVERIFIED:
+            except (NalmaiError, asyncio.CancelledError) as exc:
+                if job.status in (JobStatus.UPLOADED_UNVERIFIED, JobStatus.VERIFYING_B50, JobStatus.SUCCEEDED) or (
+                    job.status is JobStatus.UPLOADING and isinstance(exc, asyncio.CancelledError)
+                ):
+                    job.status = JobStatus.UPLOADED_UNVERIFIED
+                else:
                     job.status = JobStatus.FAILED
-                    job.error_code = exc.code
-                    job.finished_at = datetime.now(UTC)
-                    await self._jobs.save(job)
+                job.error_code = job.error_code or (
+                    exc.code if isinstance(exc, NalmaiError) else "SYNC_CANCELLED"
+                )
+                job.finished_at = datetime.now(UTC)
+                await self._jobs.save(job)
                 raise
 
     def _digest(self, credential: str) -> str:
@@ -208,13 +220,13 @@ class SyncService:
 
     def _reject_recent_replay(self, digest: str) -> None:
         now = time.monotonic()
-        self._recent_digests = {
-            key: timestamp
-            for key, timestamp in self._recent_digests.items()
-            if now - timestamp < self._idempotency_seconds
-        }
+        while self._recent_digests:
+            oldest = next(iter(self._recent_digests.values()))
+            if now - oldest < self._idempotency_seconds:
+                break
+            self._recent_digests.popitem(last=False)
         if digest in self._recent_digests:
-            raise NalmaiError("DUPLICATE_CREDENTIAL", "该二维码凭据刚刚已成功处理。")
+            raise NalmaiError("DUPLICATE_CREDENTIAL", "该凭据对应的成绩刚刚已被接收，请先核对同步结果。")
 
     def _normalize(
         self, scores: tuple[NormalizedScore, ...]
@@ -232,11 +244,11 @@ class SyncService:
         return (
             bool(score.title)
             and score.chart_type in {"SD", "DX"}
-            and isinstance(score.level_index, int)
+            and type(score.level_index) is int
             and score.level_index >= 0
-            and isinstance(score.dx_score, int)
+            and type(score.dx_score) is int
             and score.dx_score >= 0
-            and isinstance(score.achievements, (int, float))
+            and _finite_score(score.achievements)
             and (score.fc is None or score.fc in self.allowed_fc)
             and (score.fs is None or score.fs in self.allowed_fs)
         )
@@ -262,7 +274,7 @@ class SyncService:
             if (
                 isinstance(title, str)
                 and isinstance(chart_type, str)
-                and isinstance(level_index, int)
+                and type(level_index) is int
             ):
                 existing[(title, chart_type, level_index)] = item
 
@@ -298,7 +310,7 @@ class SyncService:
             if (
                 isinstance(title, str)
                 and isinstance(chart_type, str)
-                and isinstance(level_index, int)
+                and type(level_index) is int
             ):
                 visible[(title, chart_type, level_index)] = item
 
@@ -311,9 +323,9 @@ class SyncService:
             if (
                 not isinstance(title, str)
                 or not isinstance(chart_type, str)
-                or not isinstance(level_index, int)
-                or not isinstance(achievements, (int, float))
-                or not isinstance(dx_score, int)
+                or type(level_index) is not int
+                or not _finite_score(achievements)
+                or type(dx_score) is not int
             ):
                 return False
             record = visible.get((title, chart_type, level_index))
@@ -322,8 +334,8 @@ class SyncService:
             visible_achievements = record.get("achievements")
             visible_dx_score = record.get("dxScore")
             if (
-                not isinstance(visible_achievements, (int, float))
-                or not isinstance(visible_dx_score, int)
+                not _finite_score(visible_achievements)
+                or type(visible_dx_score) is not int
                 or visible_achievements + 0.00005 < achievements
                 or visible_dx_score < dx_score
             ):

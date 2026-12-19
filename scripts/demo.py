@@ -18,19 +18,23 @@ from nalmai.services.sync import SyncService
 
 
 class DemoDivingFish:
+    def __init__(self) -> None:
+        self.records: list[dict[str, Any]] = []
+
     async def get_records(self, import_token: str) -> dict[str, Any]:
         assert import_token == "demo-import-token"
         return {
             "username": "demo_water_user",
             "nickname": "Demo Player",
             "rating": 15000,
-            "records": [],
+            "records": self.records,
         }
 
     async def upload_records(
         self, import_token: str, records: list[dict[str, Any]]
     ) -> UploadReceipt:
         assert import_token == "demo-import-token"
+        self.records = [dict(record) for record in records]
         return UploadReceipt("更新成功", updates=len(records), creates=0)
 
     async def query_b50(self, username: str) -> dict[str, Any]:
@@ -72,7 +76,7 @@ class DemoArcade:
                 ),
             ),
             player_display_name="Demo Player",
-            account_match_verified=True,
+            upload_authorized=True,
         )
 
 
@@ -102,6 +106,8 @@ async def run() -> None:
             is_private=True,
         )
     )
+    if bind.error_code:
+        raise RuntimeError(bind.text)
     print(bind.text)
 
     sync = await app.handle(
@@ -112,6 +118,8 @@ async def run() -> None:
             is_private=True,
         )
     )
+    if sync.error_code:
+        raise RuntimeError(sync.text)
     print(sync.text)
 
     b50 = await app.handle(

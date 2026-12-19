@@ -1,8 +1,22 @@
-# Nalmai
+# Nalmai · 在 QQ 里同步舞萌 DX 成绩、查看 B50
 
-Nalmai 是一个舞萌 DX 成绩同步 Bot，当前实现报告对应版本为 1.6。
+玩家在私聊绑定水鱼账号，配对后就能在群里用 `@Nalmai /b50` 查看成绩图。已有水鱼成绩的玩家可以直接查图。需要更新成绩时，再根据手头的凭据选择机台或微信路线。
 
-首期命令契约：
+## 先在本机跑一次
+
+使用 Python 3.11 至 3.13，在项目根目录打开 PowerShell。下面的演示用内存里的测试数据完成绑定、上传、回读和绘图，不连接 QQ、水鱼或机台，也不需要填写密钥。
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python -m pip install -e ".[dev]"
+.\.venv\Scripts\python scripts\demo.py
+```
+
+看到“上传 1 条”后，打开 `data/demo-b50.png` 查看示例。想了解数据怎样流转，可以从 [演示脚本](scripts/demo.py) 跟到 [同步与回读校验](src/nalmai/services/sync.py) 或 [B50 服务](src/nalmai/services/b50.py)。
+
+## 玩家第一次使用
+
+私聊发送 `/bind <QQ号码> <Import-Token>`，绑定成功后再私聊发送 `/pair`。五分钟内回到目标群，发送 `@Nalmai /pair <配对码>`，然后发送 `@Nalmai /b50`。请勿将 Import-Token、机台凭据或微信授权链接发到群里。
 
 | 命令 | 推荐会话 | 行为 |
 |---|---|---|
@@ -13,46 +27,20 @@ Nalmai 是一个舞萌 DX 成绩同步 Bot，当前实现报告对应版本为 1
 | `SGWCMAID...` | 私聊/安全入口 | 启用机台适配器后读取基础成绩并热更新水鱼 |
 | `/wechat` | 私聊 | 创建 5 分钟有效的本机 Windows 微信 OAuth 更新任务 |
 | `@Nalmai /b50` 或 `@Nalmai b50` | 群聊或私聊 | 查询并生成同一套高信息密度 B50 PNG |
-| `@Nalmai /status` | 群聊或私聊 | 查看绑定与最近同步状态 |
+| `@Nalmai /status` | 群聊或私聊 | 查看 QQ 连接和绑定状态 |
 | `@Nalmai /unbind` | 私聊 | 删除本地绑定和加密凭据 |
 
-## 当前完成范围
+## 成绩提交后如何判断结果
 
-- 严格命令解析与群聊敏感凭据拦截。
-- 水鱼 `Import-Token` 验证、成绩上传和 B50 查询客户端。
-- SQLite 绑定与任务状态存储。
-- Fernet 带认证加密存储 `Import-Token`。
-- 按用户串行执行、SGWC HMAC 短期幂等判断。
-- B50 五列 PNG 渲染器：曲名、封面、达成率、定数、RA、评级、FC/FS、
-  DX 星数、DX 分、歌曲 ID、版本、难度与 SD/DX 类型。
-- `Nalmai Aurora` B50 主题：自绘紫青舞台渐变、柔光圆环、B35/B15 分色标题、
-  难度色条与卡片阴影；保留已采集的头像、姓名框、称号、牌子和版本素材。
-- AstrBot 中 `/nalmai b50` 与 `@机器人 b50` 共用同一生成入口；优先显示发送者
-  QQ 头像，无法取得时依次使用已采集的华立头像和 Nalmai 默认头像。
-- SD/DX、评级及 FC/FS 状态使用已由实测华立页面确认路径的官方状态图标；
-  没有确认图标路径的状态继续使用文字徽标，不进行素材猜测。
-- 管理员一次微信授权可把收藏页中明确标记为延迟加载的头像、姓名框、背景框
-  与搭档图片同步到 AstrBot 本机共享素材库；之后所有群友生成 B50 都可复用，
-  不需要每位群友分别进行微信 OAuth。
-- B50 卡片按难度使用淡彩渐变，B35/B15 使用蓝色与暖色分区，曲名、达成率、
-  DX 分、PC、版本等核心文字已放大；共享库存在搭档图片时会稳定选取展示。
-- FastAPI 私密提交接口。
-- QQ 官方适配器 1.7.2、WebSocket 启动入口和最小权限 intent 配置。
-- QQ 事件本机采集：默认只写确定性 HMAC 脱敏副本，原始事件需显式开启。
-- QQ 群聊 `group_openid + member_openid` 与私聊 `user_openid` 的准确事件映射。
-- 私聊生成、群聊消费的一次性身份配对码；只保存 HMAC 摘要并在 5 分钟后失效。
-- QQ `/help`、`/bind`、`/pair`、`/status`、`/unbind` 与 `/b50` 业务路由。
-- QQ B50 PNG 本地文件消息发送。
-- 公开群友模式的高消耗指令按用户冷却和全局并发保护；不同用户互不占用
-  对方的冷却时间。
-- 可选 `maimai-py==1.5.2` + `maimai-ffi==0.7.1` 机台适配器，支持
-  `SGWCMAID...` 基础成绩读取。
-- 华立微信 HTML 解析器，可从实测页面读取达成率、DX 分、FC、FS、谱面类型，
-  并从详情页读取单谱面 PC 与 DX 星数。
-- 本机单用户 OAuth 闭环：QQ `/wechat` 一次性任务、本机受保护 API、
-  水鱼自动上传、当前 B50 详情定向采集和 PC/网页星数合并。
-- 单元测试与模拟端到端测试。
-- 真实 QQ WebSocket 群聊与私聊 `/help` 已分别验证成功。
+在同一个同步服务实例内，同一用户的任务依次运行。不同用户同时提交相同凭据时，后一个任务会等待前一个完成，水鱼确认接收全部记录后，凭据在默认五分钟内不能重复使用，即使随后的回读超时。这个去重记录保存在进程内，重启后不会保留。
+
+水鱼已经接收成绩、但重新查询超时或 B50 核对失败时，任务会标为 `UPLOADED_UNVERIFIED`。先检查水鱼上的实际成绩，再决定是否重新提交。
+
+## 群里多人同时查图时
+
+同一个客户端会合并同一首歌正在进行的曲绘下载。取消一次查图不会打断其他人。内存保留最近使用的 256 张曲绘，超出的图片仍可从磁盘读取。磁盘缓存不可写时，本次查图可以继续使用下载结果。所有来源都失败时，下次查图会重新尝试。
+
+AstrBot 中，`/nalmai b50` 和 `@机器人 b50` 共用绘图入口。头像优先使用发送者的 QQ 头像，其次是已采集的华立头像，最后使用默认头像。
 
 ## 两条华立数据路线的边界
 
@@ -79,17 +67,9 @@ B50 谱面的 PC/网页星数。
 该目录是服务器共享缓存，不保存 Cookie 或 OAuth 参数，也不会进入公开插件包。
 素材清单记录原始路径并标记 `redistribution_granted: false`。
 
-## 安装
+## 部署前配置
 
-```powershell
-python -m venv .venv
-.\.venv\Scripts\python -m pip install --upgrade pip
-.\.venv\Scripts\python -m pip install -e ".[dev]"
-```
-
-已经验证的解析版本记录在 `requirements.lock`。生产发布还需在目标 OS/CPU/Python ABI 上下载包并登记每个 wheel 的 SHA-256 与 SBOM。
-
-生成密钥：
+完成上面的虚拟环境安装后，再生成部署用密钥。
 
 ```powershell
 .\.venv\Scripts\python scripts\generate_keys.py
