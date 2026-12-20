@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from nalmai import __version__
 from nalmai.config import Settings
 from nalmai.services.binding import BindingService
 from nalmai.services.sync import SyncService
@@ -53,6 +54,7 @@ async def test_local_wechat_api_claim_upload_and_detail_flow(tmp_path: Path) -> 
         SimpleNamespace(wechat=wechat),
         manage_resources=False,
     )
+    assert app.version == __version__
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(
         transport=transport, base_url="http://127.0.0.1"

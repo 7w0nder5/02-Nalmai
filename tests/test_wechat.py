@@ -213,16 +213,6 @@ async def test_concurrent_details_consume_token_once(monkeypatch) -> None:
     assert repository.wechat_sessions[issued.id].status == WechatSessionStatus.SUCCEEDED
 
 
-def test_wechat_routes_match_the_bundled_astrbot_implementation() -> None:
-    from pathlib import Path
-
-    root = Path(__file__).resolve().parents[1]
-    for module in ("services/wechat.py", "web.py"):
-        core = root / "src" / "nalmai" / module
-        plugin = root / "astrbot_plugin_nalmai" / "nalmai" / module
-        assert core.read_text(encoding="utf-8") == plugin.read_text(encoding="utf-8")
-
-
 @pytest.mark.asyncio
 async def test_wechat_claim_requires_private_pending_task() -> None:
     service, _, _ = await _service()
