@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import secrets
 import uuid
 from datetime import UTC, datetime, timedelta
+from weakref import WeakValueDictionary
 
 from nalmai.errors import BindingRequired, NalmaiError
 from nalmai.models import (
@@ -41,6 +43,9 @@ class WechatOAuthService:
         self._sync = sync
         self._divingfish = divingfish
         self._hmac_key = hmac_key.encode("utf-8")
+        self._score_upload_locks: WeakValueDictionary[str, asyncio.Lock] = (
+            WeakValueDictionary()
+        )
 
     async def issue(self, platform_user_id: str) -> WechatOAuthSession:
         if await self._bindings.get(platform_user_id) is None:
@@ -77,33 +82,40 @@ class WechatOAuthService:
         token: str,
         scores: tuple[NormalizedScore, ...],
     ) -> tuple[SyncResult, tuple[B50ChartKey, ...]]:
-        session = await self._require_session(
-            token, {WechatSessionStatus.CLAIMED}
-        )
-        if not scores:
-            raise NalmaiError("WECHAT_SCORES_EMPTY", "微信成绩列表中没有可上传成绩。")
-        try:
-            result = await self._sync.synchronize_authorized_scores(
-                session.platform_user_id,
-                scores,
-                session.id,
+        digest = self._digest(token)
+        lock = self._score_upload_locks.setdefault(digest, asyncio.Lock())
+        async with lock:
+            session = await self._require_session(
+                token, {WechatSessionStatus.CLAIMED}
             )
-            binding = await self._bindings.get(session.platform_user_id)
-            if binding is None:
-                raise BindingRequired()
-            payload = await self._divingfish.query_b50(binding.divingfish_username)
-            chart_keys = self._b50_chart_keys(payload)
-            session.status = WechatSessionStatus.SCORES_UPLOADED
-            session.expires_at = datetime.now(UTC) + self.claimed_ttl
-            await self._repository.save_wechat_session(session)
-            return result, chart_keys
-        except NalmaiError as exc:
-            session.status = WechatSessionStatus.FAILED
-            session.error_code = exc.code
-            session.finished_at = datetime.now(UTC)
-            session.token_digest = None
-            await self._repository.save_wechat_session(session)
-            raise
+            if not scores:
+                raise NalmaiError(
+                    "WECHAT_SCORES_EMPTY", "微信成绩列表中没有可上传成绩。"
+                )
+            try:
+                result = await self._sync.synchronize_authorized_scores(
+                    session.platform_user_id,
+                    scores,
+                    session.id,
+                )
+                binding = await self._bindings.get(session.platform_user_id)
+                if binding is None:
+                    raise BindingRequired()
+                payload = await self._divingfish.query_b50(
+                    binding.divingfish_username
+                )
+                chart_keys = self._b50_chart_keys(payload)
+                session.status = WechatSessionStatus.SCORES_UPLOADED
+                session.expires_at = datetime.now(UTC) + self.claimed_ttl
+                await self._repository.save_wechat_session(session)
+                return result, chart_keys
+            except NalmaiError as exc:
+                session.status = WechatSessionStatus.FAILED
+                session.error_code = exc.code
+                session.finished_at = datetime.now(UTC)
+                session.token_digest = None
+                await self._repository.save_wechat_session(session)
+                raise
 
     async def upload_details(
         self,

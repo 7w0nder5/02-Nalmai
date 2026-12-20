@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 
 import pytest
@@ -120,6 +121,63 @@ async def test_wechat_session_uploads_scores_and_saves_b50_details() -> None:
     with pytest.raises(NalmaiError) as raised:
         await service.upload_details(token, ())
     assert raised.value.code == "WECHAT_TOKEN_INVALID"
+
+
+@pytest.mark.asyncio
+async def test_concurrent_score_retries_do_not_overwrite_a_successful_session() -> None:
+    class BlockingDivingFish(FakeDivingFish):
+        def __init__(self) -> None:
+            super().__init__()
+            self.upload_started = asyncio.Event()
+            self.release_upload = asyncio.Event()
+            self.upload_calls = 0
+
+        async def upload_records(self, import_token, records):
+            self.upload_calls += 1
+            self.upload_started.set()
+            await self.release_upload.wait()
+            return await super().upload_records(import_token, records)
+
+    repository = FakeRepository()
+    divingfish = BlockingDivingFish()
+    cipher = FakeCipher()
+    await BindingService(repository, cipher, divingfish).bind(
+        "platform-1", "123456", "import-token"
+    )
+    sync = SyncService(
+        repository,
+        repository,
+        cipher,
+        divingfish,
+        FakeArcade(),
+        "hmac-key",
+    )
+    service = WechatOAuthService(
+        repository,
+        repository,
+        sync,
+        divingfish,
+        "hmac-key",
+    )
+    issued = await service.issue("platform-1")
+    _, token = await service.claim()
+
+    first = asyncio.create_task(service.upload_scores(token, (sample_score(),)))
+    await divingfish.upload_started.wait()
+    second = asyncio.create_task(service.upload_scores(token, (sample_score(),)))
+    await asyncio.sleep(0)
+    divingfish.release_upload.set()
+
+    result, _ = await first
+    assert result.uploaded_count == 1
+    with pytest.raises(NalmaiError) as raised:
+        await second
+    assert raised.value.code == "WECHAT_TOKEN_INVALID"
+    assert divingfish.upload_calls == 1
+    assert (
+        repository.wechat_sessions[issued.id].status
+        is WechatSessionStatus.SCORES_UPLOADED
+    )
 
 
 @pytest.mark.asyncio
