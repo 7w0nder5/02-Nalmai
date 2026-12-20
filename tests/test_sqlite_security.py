@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 from datetime import UTC, datetime
 
 from cryptography.fernet import Fernet
@@ -11,6 +12,55 @@ from nalmai.services.binding import BindingService
 from nalmai.services.sync import SyncService
 from nalmai.services.wechat import WechatOAuthService
 from tests.fakes import FakeArcade, FakeDivingFish
+
+
+def test_sqlite_migrates_existing_wechat_sessions_for_operation_ownership(
+    tmp_path,
+) -> None:
+    database = tmp_path / "nalmai.sqlite3"
+    connection = sqlite3.connect(database)
+    connection.execute(
+        """
+        CREATE TABLE wechat_oauth_sessions (
+            id TEXT PRIMARY KEY,
+            platform_user_id TEXT NOT NULL,
+            status TEXT NOT NULL,
+            token_digest TEXT UNIQUE,
+            created_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            claimed_at TEXT,
+            finished_at TEXT,
+            error_code TEXT
+        )
+        """
+    )
+    connection.execute(
+        """
+        INSERT INTO wechat_oauth_sessions (
+            id, platform_user_id, status, token_digest, created_at, expires_at
+        ) VALUES ('session-1', 'platform-1', 'PENDING', NULL, ?, ?)
+        """,
+        (datetime.now(UTC).isoformat(), datetime.now(UTC).isoformat()),
+    )
+    connection.commit()
+    connection.close()
+
+    repository = SqliteRepository(database)
+    repository.close()
+    connection = sqlite3.connect(database)
+    try:
+        columns = {
+            row[1]
+            for row in connection.execute(
+                "PRAGMA table_info(wechat_oauth_sessions)"
+            )
+        }
+        assert "operation_id" in columns
+        assert connection.execute(
+            "SELECT id FROM wechat_oauth_sessions"
+        ).fetchall() == [("session-1",)]
+    finally:
+        connection.close()
 
 
 async def test_sqlite_never_contains_import_token_plaintext(tmp_path) -> None:

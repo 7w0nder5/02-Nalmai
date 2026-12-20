@@ -12,6 +12,7 @@ from nalmai.models import (
     UploadReceipt,
     UserBinding,
     WechatOAuthSession,
+    WechatSessionStatus,
 )
 
 
@@ -55,7 +56,7 @@ class QQIdentityRepository(Protocol):
 
 
 class WechatOAuthRepository(Protocol):
-    async def create_wechat_session(self, session: WechatOAuthSession) -> None: ...
+    async def create_wechat_session(self, session: WechatOAuthSession) -> bool: ...
 
     async def claim_pending_wechat_session(
         self, token_digest: str, claimed_at: datetime, expires_at: datetime
@@ -64,6 +65,22 @@ class WechatOAuthRepository(Protocol):
     async def get_wechat_session_by_token(
         self, token_digest: str, accessed_at: datetime
     ) -> WechatOAuthSession | None: ...
+
+    async def acquire_wechat_session_operation(
+        self,
+        token_digest: str,
+        expected_status: WechatSessionStatus,
+        operation_id: str,
+        accessed_at: datetime,
+    ) -> WechatOAuthSession | None: ...
+
+    async def complete_wechat_session_operation(
+        self, session: WechatOAuthSession, operation_id: str
+    ) -> bool: ...
+
+    async def release_wechat_session_operation(
+        self, session_id: str, operation_id: str
+    ) -> bool: ...
 
     async def save_wechat_session(self, session: WechatOAuthSession) -> None: ...
 

@@ -181,6 +181,26 @@ async def test_concurrent_score_retries_do_not_overwrite_a_successful_session() 
 
 
 @pytest.mark.asyncio
+async def test_invalid_score_payload_releases_operation_for_corrected_retry() -> None:
+    service, repository, divingfish = await _service()
+    issued = await service.issue("platform-1")
+    _, token = await service.claim()
+
+    with pytest.raises(NalmaiError) as raised:
+        await service.upload_scores(token, ())
+    assert raised.value.code == "WECHAT_SCORES_EMPTY"
+    assert repository.wechat_operations == {}
+
+    result, _ = await service.upload_scores(token, (sample_score(),))
+    assert result.uploaded_count == 1
+    assert len(divingfish.uploaded) == 1
+    assert (
+        repository.wechat_sessions[issued.id].status
+        is WechatSessionStatus.SCORES_UPLOADED
+    )
+
+
+@pytest.mark.asyncio
 async def test_concurrent_details_consume_token_once(monkeypatch) -> None:
     service, repository, _ = await _service()
     issued = await service.issue("platform-1")

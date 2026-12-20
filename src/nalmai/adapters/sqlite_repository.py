@@ -72,6 +72,7 @@ class SqliteRepository:
                 platform_user_id TEXT NOT NULL,
                 status TEXT NOT NULL,
                 token_digest TEXT UNIQUE,
+                operation_id TEXT,
                 created_at TEXT NOT NULL,
                 expires_at TEXT NOT NULL,
                 claimed_at TEXT,
@@ -117,7 +118,22 @@ class SqliteRepository:
             );
             """
         )
-        self._connection.commit()
+        self._connection.execute("BEGIN IMMEDIATE")
+        try:
+            columns = {
+                str(row["name"])
+                for row in self._connection.execute(
+                    "PRAGMA table_info(wechat_oauth_sessions)"
+                )
+            }
+            if "operation_id" not in columns:
+                self._connection.execute(
+                    "ALTER TABLE wechat_oauth_sessions ADD COLUMN operation_id TEXT"
+                )
+            self._connection.commit()
+        except Exception:
+            self._connection.rollback()
+            raise
 
     async def get(self, platform_user_id: str) -> UserBinding | None:
         row = self._connection.execute(
@@ -341,18 +357,33 @@ class SqliteRepository:
             )
         return cursor.rowcount
 
-    async def create_wechat_session(self, session: WechatOAuthSession) -> None:
-        with self._connection:
+    async def create_wechat_session(self, session: WechatOAuthSession) -> bool:
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            active = self._connection.execute(
+                """
+                SELECT 1 FROM wechat_oauth_sessions
+                WHERE platform_user_id = ? AND operation_id IS NOT NULL
+                  AND expires_at > ?
+                LIMIT 1
+                """,
+                (session.platform_user_id, session.created_at.isoformat()),
+            ).fetchone()
+            if active is not None:
+                self._connection.commit()
+                return False
             self._connection.execute(
                 """
                 DELETE FROM wechat_oauth_sessions
                 WHERE platform_user_id = ? AND status IN (?, ?, ?)
+                  AND (operation_id IS NULL OR expires_at <= ?)
                 """,
                 (
                     session.platform_user_id,
                     WechatSessionStatus.PENDING.value,
                     WechatSessionStatus.CLAIMED.value,
                     WechatSessionStatus.SCORES_UPLOADED.value,
+                    session.created_at.isoformat(),
                 ),
             )
             self._connection.execute(
@@ -374,6 +405,11 @@ class SqliteRepository:
                     session.error_code,
                 ),
             )
+            self._connection.commit()
+            return True
+        except Exception:
+            self._connection.rollback()
+            raise
 
     async def claim_pending_wechat_session(
         self, token_digest: str, claimed_at: datetime, expires_at: datetime
@@ -438,6 +474,85 @@ class SqliteRepository:
             (token_digest, accessed_at.isoformat()),
         ).fetchone()
         return self._wechat_session_from_row(row) if row is not None else None
+
+    async def acquire_wechat_session_operation(
+        self,
+        token_digest: str,
+        expected_status: WechatSessionStatus,
+        operation_id: str,
+        accessed_at: datetime,
+    ) -> WechatOAuthSession | None:
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            row = self._connection.execute(
+                """
+                SELECT * FROM wechat_oauth_sessions
+                WHERE token_digest = ? AND status = ? AND expires_at > ?
+                  AND operation_id IS NULL
+                """,
+                (
+                    token_digest,
+                    expected_status.value,
+                    accessed_at.isoformat(),
+                ),
+            ).fetchone()
+            if row is None:
+                self._connection.commit()
+                return None
+            cursor = self._connection.execute(
+                """
+                UPDATE wechat_oauth_sessions
+                SET operation_id = ?
+                WHERE id = ? AND operation_id IS NULL
+                """,
+                (operation_id, row["id"]),
+            )
+            if cursor.rowcount != 1:
+                self._connection.commit()
+                return None
+            self._connection.commit()
+            return self._wechat_session_from_row(row)
+        except Exception:
+            self._connection.rollback()
+            raise
+
+    async def complete_wechat_session_operation(
+        self, session: WechatOAuthSession, operation_id: str
+    ) -> bool:
+        with self._connection:
+            cursor = self._connection.execute(
+                """
+                UPDATE wechat_oauth_sessions
+                SET status = ?, token_digest = ?, operation_id = NULL,
+                    expires_at = ?, claimed_at = ?, finished_at = ?, error_code = ?
+                WHERE id = ? AND operation_id = ?
+                """,
+                (
+                    session.status.value,
+                    session.token_digest,
+                    session.expires_at.isoformat(),
+                    session.claimed_at.isoformat() if session.claimed_at else None,
+                    session.finished_at.isoformat() if session.finished_at else None,
+                    session.error_code,
+                    session.id,
+                    operation_id,
+                ),
+            )
+        return cursor.rowcount == 1
+
+    async def release_wechat_session_operation(
+        self, session_id: str, operation_id: str
+    ) -> bool:
+        with self._connection:
+            cursor = self._connection.execute(
+                """
+                UPDATE wechat_oauth_sessions
+                SET operation_id = NULL
+                WHERE id = ? AND operation_id = ?
+                """,
+                (session_id, operation_id),
+            )
+        return cursor.rowcount == 1
 
     async def save_wechat_session(self, session: WechatOAuthSession) -> None:
         with self._connection:

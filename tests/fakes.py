@@ -38,6 +38,7 @@ class FakeRepository:
         self.pairing_codes: dict[str, tuple[str, datetime]] = {}
         self.identity_links: dict[str, str] = {}
         self.wechat_sessions: dict[str, WechatOAuthSession] = {}
+        self.wechat_operations: dict[str, str] = {}
         self.chart_stats: dict[tuple[str, str, str, int], LocalChartStat] = {}
         self.player_profiles: dict[str, LocalPlayerProfile] = {}
 
@@ -103,21 +104,34 @@ class FakeRepository:
         }
         return len(groups)
 
-    async def create_wechat_session(self, session: WechatOAuthSession) -> None:
+    async def create_wechat_session(self, session: WechatOAuthSession) -> bool:
+        if any(
+            item.platform_user_id == session.platform_user_id
+            and key in self.wechat_operations
+            and item.expires_at > session.created_at
+            for key, item in self.wechat_sessions.items()
+        ):
+            return False
+        removed = {
+            key
+            for key, item in self.wechat_sessions.items()
+            if item.platform_user_id == session.platform_user_id
+            and item.status
+            in {
+                WechatSessionStatus.PENDING,
+                WechatSessionStatus.CLAIMED,
+                WechatSessionStatus.SCORES_UPLOADED,
+            }
+        }
         self.wechat_sessions = {
             key: item
             for key, item in self.wechat_sessions.items()
-            if not (
-                item.platform_user_id == session.platform_user_id
-                and item.status
-                in {
-                    WechatSessionStatus.PENDING,
-                    WechatSessionStatus.CLAIMED,
-                    WechatSessionStatus.SCORES_UPLOADED,
-                }
-            )
+            if key not in removed
         }
+        for key in removed:
+            self.wechat_operations.pop(key, None)
         self.wechat_sessions[session.id] = session
+        return True
 
     async def claim_pending_wechat_session(
         self, token_digest: str, claimed_at: datetime, expires_at: datetime
@@ -148,6 +162,40 @@ class FakeRepository:
             ),
             None,
         )
+
+    async def acquire_wechat_session_operation(
+        self,
+        token_digest: str,
+        expected_status: WechatSessionStatus,
+        operation_id: str,
+        accessed_at: datetime,
+    ) -> WechatOAuthSession | None:
+        session = await self.get_wechat_session_by_token(token_digest, accessed_at)
+        if (
+            session is None
+            or session.status is not expected_status
+            or session.id in self.wechat_operations
+        ):
+            return None
+        self.wechat_operations[session.id] = operation_id
+        return session
+
+    async def complete_wechat_session_operation(
+        self, session: WechatOAuthSession, operation_id: str
+    ) -> bool:
+        if self.wechat_operations.get(session.id) != operation_id:
+            return False
+        self.wechat_sessions[session.id] = session
+        del self.wechat_operations[session.id]
+        return True
+
+    async def release_wechat_session_operation(
+        self, session_id: str, operation_id: str
+    ) -> bool:
+        if self.wechat_operations.get(session_id) != operation_id:
+            return False
+        del self.wechat_operations[session_id]
+        return True
 
     async def save_wechat_session(self, session: WechatOAuthSession) -> None:
         self.wechat_sessions[session.id] = session
