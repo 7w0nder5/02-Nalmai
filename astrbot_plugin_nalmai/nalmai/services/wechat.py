@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import secrets
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from weakref import WeakValueDictionary
 
 from nalmai.errors import BindingRequired, NalmaiError
 from nalmai.models import (
@@ -41,6 +45,9 @@ class WechatOAuthService:
         self._sync = sync
         self._divingfish = divingfish
         self._hmac_key = hmac_key.encode("utf-8")
+        self._upload_locks: WeakValueDictionary[str, asyncio.Lock] = (
+            WeakValueDictionary()
+        )
 
     async def issue(self, platform_user_id: str) -> WechatOAuthSession:
         if await self._bindings.get(platform_user_id) is None:
@@ -77,159 +84,159 @@ class WechatOAuthService:
         token: str,
         scores: tuple[NormalizedScore, ...],
     ) -> tuple[SyncResult, tuple[B50ChartKey, ...]]:
-        session = await self._require_session(
-            token, {WechatSessionStatus.CLAIMED}
-        )
-        if not scores:
-            raise NalmaiError("WECHAT_SCORES_EMPTY", "微信成绩列表中没有可上传成绩。")
-        try:
-            result = await self._sync.synchronize_authorized_scores(
-                session.platform_user_id,
-                scores,
-                session.id,
-            )
-            binding = await self._bindings.get(session.platform_user_id)
-            if binding is None:
-                raise BindingRequired()
-            payload = await self._divingfish.query_b50(binding.divingfish_username)
-            chart_keys = self._b50_chart_keys(payload)
-            session.status = WechatSessionStatus.SCORES_UPLOADED
-            session.expires_at = datetime.now(UTC) + self.claimed_ttl
-            await self._repository.save_wechat_session(session)
-            return result, chart_keys
-        except NalmaiError as exc:
-            session.status = WechatSessionStatus.FAILED
-            session.error_code = exc.code
-            session.finished_at = datetime.now(UTC)
-            session.token_digest = None
-            await self._repository.save_wechat_session(session)
-            raise
+        async with self._upload_session(token, WechatSessionStatus.CLAIMED) as session:
+            if not scores:
+                raise NalmaiError(
+                    "WECHAT_SCORES_EMPTY", "微信成绩列表中没有可上传成绩。"
+                )
+            try:
+                result = await self._sync.synchronize_authorized_scores(
+                    session.platform_user_id,
+                    scores,
+                    session.id,
+                )
+                binding = await self._bindings.get(session.platform_user_id)
+                if binding is None:
+                    raise BindingRequired()
+                payload = await self._divingfish.query_b50(
+                    binding.divingfish_username
+                )
+                chart_keys = self._b50_chart_keys(payload)
+                session.status = WechatSessionStatus.SCORES_UPLOADED
+                session.expires_at = datetime.now(UTC) + self.claimed_ttl
+                await self._repository.save_wechat_session(session)
+                return result, chart_keys
+            except NalmaiError as exc:
+                session.status = WechatSessionStatus.FAILED
+                session.error_code = exc.code
+                session.finished_at = datetime.now(UTC)
+                session.token_digest = None
+                await self._repository.save_wechat_session(session)
+                raise
 
     async def upload_details(
         self,
         token: str,
         details: tuple[WechatChartDetail, ...],
     ) -> int:
-        session = await self._require_session(
-            token, {WechatSessionStatus.SCORES_UPLOADED}
-        )
-        if not details:
-            raise NalmaiError(
-                "WECHAT_DETAILS_EMPTY",
-                "成绩已上传，但没有取得当前 B50 的谱面详情。",
-            )
-        now = datetime.now(UTC)
-        stats: list[LocalChartStat] = []
-        for item in details:
-            if (
-                not item.title
-                or item.chart_type not in {"SD", "DX"}
-                or not 0 <= item.level_index <= 4
-                or item.play_count < 0
-                or (item.dx_star is not None and item.dx_star < 0)
-            ):
+        async with self._upload_session(token, WechatSessionStatus.SCORES_UPLOADED) as session:
+            if not details:
                 raise NalmaiError(
-                    "WECHAT_DETAIL_INVALID",
-                    "微信谱面详情包含无效字段，未写入本地统计。",
+                    "WECHAT_DETAILS_EMPTY",
+                    "成绩已上传，但没有取得当前 B50 的谱面详情。",
                 )
-            stats.append(
-                LocalChartStat(
-                    platform_user_id=session.platform_user_id,
-                    title=item.title,
-                    chart_type=item.chart_type,
-                    level_index=item.level_index,
-                    play_count=item.play_count,
-                    dx_star=item.dx_star,
-                    updated_at=now,
+            now = datetime.now(UTC)
+            stats: list[LocalChartStat] = []
+            for item in details:
+                if (
+                    not item.title
+                    or item.chart_type not in {"SD", "DX"}
+                    or type(item.level_index) is not int
+                    or not 0 <= item.level_index <= 4
+                    or type(item.play_count) is not int
+                    or item.play_count < 0
+                    or (item.dx_star is not None and (type(item.dx_star) is not int or item.dx_star < 0))
+                ):
+                    raise NalmaiError(
+                        "WECHAT_DETAIL_INVALID",
+                        "微信谱面详情包含无效字段，未写入本地统计。",
+                    )
+                stats.append(
+                    LocalChartStat(
+                        platform_user_id=session.platform_user_id,
+                        title=item.title,
+                        chart_type=item.chart_type,
+                        level_index=item.level_index,
+                        play_count=item.play_count,
+                        dx_star=item.dx_star,
+                        updated_at=now,
+                    )
                 )
-            )
-        await self._repository.save_chart_stats(tuple(stats))
-        session.status = WechatSessionStatus.SUCCEEDED
-        session.finished_at = now
-        session.token_digest = None
-        await self._repository.save_wechat_session(session)
-        return len(stats)
+            await self._repository.save_chart_stats(tuple(stats))
+            session.status = WechatSessionStatus.SUCCEEDED
+            session.finished_at = now
+            session.token_digest = None
+            await self._repository.save_wechat_session(session)
+            return len(stats)
 
     async def upload_player_profile(
         self,
         token: str,
         profile: WechatPlayerProfile,
     ) -> None:
-        session = await self._require_session(
-            token, {WechatSessionStatus.SCORES_UPLOADED}
-        )
-        text_fields = (
-            profile.player_name,
-            profile.title_text,
-            profile.title_rarity,
-            profile.avatar_name,
-            profile.nameplate_name,
-            profile.nameplate_description,
-            profile.frame_name,
-            profile.frame_description,
-        )
-        asset_fields = (
-            profile.version_logo,
-            profile.avatar,
-            profile.rating_base,
-            profile.course_rank,
-            profile.class_rank,
-            profile.nameplate,
-            profile.frame,
-        )
-        if (
-            any(not value or len(value) > 512 for value in text_fields)
-            or profile.rating < 0
-            or profile.star_count < 0
-            or any(not value or len(value) > 5 * 1024 * 1024 for value in asset_fields)
-        ):
-            raise NalmaiError(
-                "WECHAT_PROFILE_INVALID",
-                "微信玩家资料包含无效字段，未写入本地资料。",
+        async with self._upload_session(token, WechatSessionStatus.SCORES_UPLOADED) as session:
+            text_fields = (
+                profile.player_name,
+                profile.title_text,
+                profile.title_rarity,
+                profile.avatar_name,
+                profile.nameplate_name,
+                profile.nameplate_description,
+                profile.frame_name,
+                profile.frame_description,
             )
-        await self._repository.save_player_profile(
-            LocalPlayerProfile(
-                platform_user_id=session.platform_user_id,
-                player_name=profile.player_name,
-                rating=profile.rating,
-                title_text=profile.title_text,
-                title_rarity=profile.title_rarity,
-                star_count=profile.star_count,
-                avatar_name=profile.avatar_name,
-                nameplate_name=profile.nameplate_name,
-                nameplate_description=profile.nameplate_description,
-                frame_name=profile.frame_name,
-                frame_description=profile.frame_description,
-                version_logo=profile.version_logo,
-                avatar=profile.avatar,
-                rating_base=profile.rating_base,
-                course_rank=profile.course_rank,
-                class_rank=profile.class_rank,
-                nameplate=profile.nameplate,
-                frame=profile.frame,
-                updated_at=datetime.now(UTC),
+            asset_fields = (
+                profile.version_logo,
+                profile.avatar,
+                profile.rating_base,
+                profile.course_rank,
+                profile.class_rank,
+                profile.nameplate,
+                profile.frame,
             )
-        )
+            if (
+                any(not value or len(value) > 512 for value in text_fields)
+                or profile.rating < 0
+                or profile.star_count < 0
+                or any(not value or len(value) > 5 * 1024 * 1024 for value in asset_fields)
+            ):
+                raise NalmaiError(
+                    "WECHAT_PROFILE_INVALID",
+                    "微信玩家资料包含无效字段，未写入本地资料。",
+                )
+            await self._repository.save_player_profile(
+                LocalPlayerProfile(
+                    platform_user_id=session.platform_user_id,
+                    player_name=profile.player_name,
+                    rating=profile.rating,
+                    title_text=profile.title_text,
+                    title_rarity=profile.title_rarity,
+                    star_count=profile.star_count,
+                    avatar_name=profile.avatar_name,
+                    nameplate_name=profile.nameplate_name,
+                    nameplate_description=profile.nameplate_description,
+                    frame_name=profile.frame_name,
+                    frame_description=profile.frame_description,
+                    version_logo=profile.version_logo,
+                    avatar=profile.avatar,
+                    rating_base=profile.rating_base,
+                    course_rank=profile.course_rank,
+                    class_rank=profile.class_rank,
+                    nameplate=profile.nameplate,
+                    frame=profile.frame,
+                    updated_at=datetime.now(UTC),
+                )
+            )
 
-    async def _require_session(
-        self,
-        token: str,
-        allowed: set[WechatSessionStatus],
-    ) -> WechatOAuthSession:
+    @asynccontextmanager
+    async def _upload_session(
+        self, token: str, expected: WechatSessionStatus
+    ) -> AsyncIterator[WechatOAuthSession]:
         if not token:
-            raise NalmaiError(
-                "WECHAT_TOKEN_INVALID",
-                "微信授权回传令牌无效或已经过期。",
+            raise NalmaiError("WECHAT_TOKEN_INVALID", "微信授权回传令牌无效或已经过期。")
+        digest = self._digest(token)
+        # Recheck after waiting. A previous request may have consumed this token.
+        lock = self._upload_locks.setdefault(digest, asyncio.Lock())
+        async with lock:
+            session = await self._repository.get_wechat_session_by_token(
+                digest, datetime.now(UTC)
             )
-        session = await self._repository.get_wechat_session_by_token(
-            self._digest(token), datetime.now(UTC)
-        )
-        if session is None or session.status not in allowed:
-            raise NalmaiError(
-                "WECHAT_TOKEN_INVALID",
-                "微信授权回传令牌无效、已过期或已经使用。",
-            )
-        return session
+            if session is None or session.status != expected:
+                raise NalmaiError(
+                    "WECHAT_TOKEN_INVALID",
+                    "微信授权回传令牌无效、已过期或已经使用。",
+                )
+            yield session
 
     def _digest(self, token: str) -> str:
         return hmac.new(
@@ -259,7 +266,7 @@ class WechatOAuthService:
                 if (
                     not isinstance(title, str)
                     or chart_type not in {"SD", "DX"}
-                    or not isinstance(level_index, int)
+                    or type(level_index) is not int
                 ):
                     raise NalmaiError(
                         "B50_SCHEMA_ERROR", "B50 谱面条目缺少精确定位字段。"

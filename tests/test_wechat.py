@@ -163,7 +163,7 @@ async def test_concurrent_score_retries_do_not_overwrite_a_successful_session() 
     _, token = await service.claim()
 
     first = asyncio.create_task(service.upload_scores(token, (sample_score(),)))
-    await divingfish.upload_started.wait()
+    await asyncio.wait_for(divingfish.upload_started.wait(), timeout=5)
     second = asyncio.create_task(service.upload_scores(token, (sample_score(),)))
     await asyncio.sleep(0)
     divingfish.release_upload.set()
@@ -178,6 +178,49 @@ async def test_concurrent_score_retries_do_not_overwrite_a_successful_session() 
         repository.wechat_sessions[issued.id].status
         is WechatSessionStatus.SCORES_UPLOADED
     )
+
+
+@pytest.mark.asyncio
+async def test_concurrent_details_consume_token_once(monkeypatch) -> None:
+    service, repository, _ = await _service()
+    issued = await service.issue("platform-1")
+    _, token = await service.claim()
+    await service.upload_scores(token, (sample_score(),))
+    started, release = asyncio.Event(), asyncio.Event()
+    save = repository.save_chart_stats
+    calls = []
+
+    async def delayed_save(stats):
+        calls.append(stats)
+        started.set()
+        await release.wait()
+        await save(stats)
+
+    monkeypatch.setattr(repository, "save_chart_stats", delayed_save)
+    detail = WechatChartDetail(
+        title="Test Song", chart_type="SD", level_index=3, play_count=9, dx_star=2
+    )
+    first = asyncio.create_task(service.upload_details(token, (detail,)))
+    await asyncio.wait_for(started.wait(), timeout=5)
+    retry = asyncio.create_task(service.upload_details(token, (detail,)))
+    await asyncio.sleep(0)
+    release.set()
+    assert await first == 1
+    with pytest.raises(NalmaiError) as raised:
+        await retry
+    assert raised.value.code == "WECHAT_TOKEN_INVALID"
+    assert len(calls) == 1
+    assert repository.wechat_sessions[issued.id].status == WechatSessionStatus.SUCCEEDED
+
+
+def test_wechat_routes_match_the_bundled_astrbot_implementation() -> None:
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    for module in ("services/wechat.py", "web.py"):
+        core = root / "src" / "nalmai" / module
+        plugin = root / "astrbot_plugin_nalmai" / "nalmai" / module
+        assert core.read_text(encoding="utf-8") == plugin.read_text(encoding="utf-8")
 
 
 @pytest.mark.asyncio

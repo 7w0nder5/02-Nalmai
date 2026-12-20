@@ -6,10 +6,12 @@ from binascii import Error as Base64Error
 from contextlib import asynccontextmanager
 from typing import AsyncIterator
 
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict
 
+from nalmai import __version__
 from nalmai.bootstrap import Container, build_container
 from nalmai.config import Settings
 from nalmai.errors import NalmaiError
@@ -42,7 +44,7 @@ class InternalMessageRequest(BaseModel):
 
 
 class WechatScoreRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
     achievements: float
     dx_score: int
     fc: str | None
@@ -58,7 +60,7 @@ class WechatScoresRequest(BaseModel):
 
 
 class WechatDetailRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
     title: str
     chart_type: str
     level_index: int
@@ -72,7 +74,7 @@ class WechatDetailsRequest(BaseModel):
 
 
 class WechatProfileRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
     player_name: str
     rating: int
     title_text: str
@@ -110,12 +112,21 @@ def create_app(
 
     app = FastAPI(
         title="Nalmai",
-        version="0.1.5",
+        version=__version__,
         docs_url=None,
         redoc_url=None,
         lifespan=lifespan,
     )
     app.state.container = active_container
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(_request: Request, exc: RequestValidationError) -> JSONResponse:
+        # Raw inputs can contain private submissions or numbers outside JSON's range.
+        detail = [
+            {key: error[key] for key in ("loc", "msg", "type")}
+            for error in exc.errors()
+        ]
+        return JSONResponse(status_code=422, content={"detail": detail})
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:

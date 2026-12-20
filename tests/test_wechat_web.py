@@ -67,6 +67,26 @@ async def test_local_wechat_api_claim_upload_and_detail_flow(tmp_path: Path) -> 
         assert claimed.status_code == 200
         token = claimed.json()["upload_token"]
 
+        invalid = await client.post(
+            "/v1/wechat/scores",
+            headers={"X-Nalmai-WeChat-Token": token},
+            json={"scores": [{
+                "achievements": True, "dx_score": 1234, "fc": "fc", "fs": "",
+                "level_index": 3, "title": "Test Song", "chart_type": "SD",
+            }]},
+        )
+        assert invalid.status_code == 422
+        overflow = await client.post(
+            "/v1/wechat/scores",
+            headers={"X-Nalmai-WeChat-Token": token, "Content-Type": "application/json"},
+            content=(
+                '{"scores":[{"achievements":1e999,"dx_score":1234,"fc":"fc","fs":"",'
+                '"level_index":3,"title":"Test Song","chart_type":"SD"}]}'
+            ),
+        )
+        assert overflow.status_code == 422
+        assert "input" not in overflow.json()["detail"][0]
+        assert not divingfish.uploaded
         scores = await client.post(
             "/v1/wechat/scores",
             headers={"X-Nalmai-WeChat-Token": token},
@@ -118,6 +138,16 @@ async def test_local_wechat_api_claim_upload_and_detail_flow(tmp_path: Path) -> 
         assert stored_profile is not None
         assert stored_profile.nameplate_name == "桃将"
 
+        invalid_detail = await client.post(
+            "/v1/wechat/details",
+            headers={"X-Nalmai-WeChat-Token": token},
+            json={"details": [{
+                "title": "Test Song", "chart_type": "SD", "level_index": 3,
+                "play_count": True, "dx_star": 2,
+            }]},
+        )
+        assert invalid_detail.status_code == 422
+        assert not await repository.get_chart_stats("platform-1")
         details = await client.post(
             "/v1/wechat/details",
             headers={"X-Nalmai-WeChat-Token": token},
