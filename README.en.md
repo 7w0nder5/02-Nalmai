@@ -1,0 +1,27 @@
+# Nalmai · 002
+
+[简体中文](README.md)
+
+Nalmai syncs maimai DX scores and renders B50 cards for QQ and AstrBot. Try the full workflow locally before connecting an account.
+
+## Run the offline demo
+
+Use Python 3.11–3.13. From the repository root in PowerShell, run the offline demo with in-memory fixtures.
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python -m pip install -e ".[dev]"
+.\.venv\Scripts\python scripts\demo.py
+```
+
+Open `data/demo-b50.png` to inspect the generated score card. This example needs no QQ account or arcade credentials. Keep import tokens and authorization links out of group chats. See the [Chinese deployment guide](README.md) before connecting a live service.
+
+## Check a submission
+
+If a task returns `UPLOADED_UNVERIFIED`, verify the remote score before retrying. The upload was accepted but readback did not confirm it.
+
+[Offline demo](scripts/demo.py) · [Sync states](src/nalmai/services/sync.py) · [B50](src/nalmai/services/b50.py) · [Concurrency tests](tests/test_wechat_multiprocess.py)
+
+---
+
+[Project index](https://github.com/7w0nder5)　·　[CI runs](https://github.com/7w0nder5/02-Nalmai/actions)

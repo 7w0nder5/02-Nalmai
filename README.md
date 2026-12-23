@@ -2,6 +2,8 @@
 
 玩家在私聊绑定水鱼账号，配对后就能在群里用 `@Nalmai /b50` 查看成绩图。已有水鱼成绩的玩家可以直接查图。需要更新成绩时，再根据手头的凭据选择机台或微信路线。
 
+[English](README.en.md)
+
 ## 先在本机跑一次
 
 使用 Python 3.11 至 3.13，在项目根目录打开 PowerShell。下面的演示用内存里的测试数据完成绑定、上传、回读和绘图，不连接 QQ、水鱼或机台，也不需要填写密钥。
@@ -12,7 +14,9 @@ python -m venv .venv
 .\.venv\Scripts\python scripts\demo.py
 ```
 
-看到“上传 1 条”后，打开 `data/demo-b50.png` 查看示例。想了解数据怎样流转，可以从 [演示脚本](scripts/demo.py) 跟到 [同步与回读校验](src/nalmai/services/sync.py) 或 [B50 服务](src/nalmai/services/b50.py)。
+看到“上传 1 条”后，打开 `data/demo-b50.png` 查看示例。
+
+[离线演示](scripts/demo.py) · [同步状态](src/nalmai/services/sync.py) · [成绩图](src/nalmai/services/b50.py) · [并发测试](tests/test_wechat_multiprocess.py)
 
 ## 玩家第一次使用
 
@@ -262,3 +266,8 @@ data\wechat-capture\nalmai-wechat-capture-时间.zip
 ## 许可证与第三方代码
 
 本仓库未预设 Nalmai 自身许可证。引入第三方实现前必须由项目方确定许可证策略并维护 `THIRD_PARTY_NOTICES.md` 与 SBOM。无明确许可证的仓库仅用于理解公开交互和测试场景，不复制其代码或资源。
+
+
+---
+
+[全部项目](https://github.com/7w0nder5)　·　[持续集成](https://github.com/7w0nder5/02-Nalmai/actions)
