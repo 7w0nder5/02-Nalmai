@@ -7,11 +7,7 @@
 
 ## 覆盖更新
 
-将更新压缩包解压后，把其中全部文件复制到：
-
-```text
-C:\Users\Administrator\Desktop\ChatGPT项目\Nalmai
-```
+将更新压缩包解压后，把其中全部文件复制到现有 Nalmai 的项目根目录。可以通过同一目录下的 `pyproject.toml` 和 `src` 确认位置。
 
 Windows 询问时选择“替换目标中的文件”。更新包不含 `.env`、`.venv` 和
 `data`，因此不会覆盖现有密钥、QQ AppSecret、绑定数据库和事件记录。
@@ -35,7 +31,7 @@ NALMAI_LOCAL_API_PORT=8000
 ## 启动
 
 ```powershell
-cd "C:\Users\Administrator\Desktop\ChatGPT项目\Nalmai"
+# 在含 pyproject.toml 的 Nalmai 项目根目录运行
 $env:PYTHONPATH = "src"
 .\.venv\Scripts\python -m nalmai.qq_main
 ```

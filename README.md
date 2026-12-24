@@ -191,6 +191,10 @@ NALMAI_QQ_EXPENSIVE_COOLDOWN_SECONDS=30
 NALMAI_QQ_MAX_CONCURRENT_EXPENSIVE=2
 ```
 
+`NALMAI_HTTP_TIMEOUT_SECONDS` 必须是大于零的有限数值，`NALMAI_LOCAL_API_PORT`
+必须是 1–65535 的整数，冷却秒数必须是大于等于零的有限数值，并发上限必须是
+大于等于 1 的整数。启动时会拒绝无效值，避免把错误配置延迟到请求处理阶段。
+
 冷却只应用于 `/bind`、`SGWCMAID...`、`/wechat`、`/b50`；`/help`、
 `/status`、`/pair` 与 `/unbind` 不受该冷却影响。并发上限已满时，新请求会
 立即收到“稍后重试”，不会无限排队。
@@ -246,7 +250,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\setup_wechat_capture.ps1
 “以管理员身份运行”的 PowerShell：
 
 ```powershell
-cd "C:\Users\Administrator\Desktop\ChatGPT项目\Nalmai"
+# 在含 pyproject.toml 的 Nalmai 项目根目录运行
 powershell -ExecutionPolicy Bypass -File .\scripts\run_wechat_capture.ps1
 ```
 

@@ -16,6 +16,8 @@ python -m venv .venv
 
 Open `data/demo-b50.png` to inspect the generated score card. This example needs no QQ account or arcade credentials. Keep import tokens and authorization links out of group chats. See the [Chinese deployment guide](README.md) before connecting a live service.
 
+For a live service, `NALMAI_HTTP_TIMEOUT_SECONDS` must be a positive finite number, `NALMAI_LOCAL_API_PORT` must be an integer from 1 through 65535, `NALMAI_QQ_EXPENSIVE_COOLDOWN_SECONDS` must be a non-negative finite number, and `NALMAI_QQ_MAX_CONCURRENT_EXPENSIVE` must be an integer of at least 1. Startup rejects invalid values before serving requests.
+
 ## Check a submission
 
 If a task returns `UPLOADED_UNVERIFIED`, verify the remote score before retrying. The upload was accepted but readback did not confirm it.
