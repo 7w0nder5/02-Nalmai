@@ -49,8 +49,9 @@ class MarkerSync:
             os._exit(17)
         if self._mode == "hold":
             self._held.write_text("held", encoding="ascii")
-            while not self._release.exists():
-                await asyncio.sleep(0.01)
+            async with asyncio.timeout(30):
+                while not self._release.exists():
+                    await asyncio.sleep(0.01)
         await asyncio.sleep(0.4)
         return SyncResult(
             job_id=f"process-{os.getpid()}",
@@ -90,8 +91,9 @@ async def run(
     repository = SqliteRepository(database)
     try:
         ready.write_text("ready", encoding="ascii")
-        while not start.exists():
-            await asyncio.sleep(0.01)
+        async with asyncio.timeout(30):
+            while not start.exists():
+                await asyncio.sleep(0.01)
         service = WechatOAuthService(
             repository,
             repository,
@@ -117,7 +119,7 @@ async def run(
         except NalmaiError as exc:
             print(json.dumps({"outcome": exc.code}))
         else:
-            print(json.dumps({"outcome": "success"}))
+            print(json.dumps({"outcome": "success", "worker_pid": os.getpid()}))
     finally:
         repository.close()
 

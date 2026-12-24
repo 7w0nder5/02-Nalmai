@@ -14,6 +14,12 @@ python -m venv .venv
 .\.venv\Scripts\python scripts\demo.py
 ```
 
+四个进程同时拿同一张授权票上传，会提交几次？[并发测试](tests/test_wechat_multiprocess.py)让四个进程各自打开 SQLite，等它们全部就绪再一起放行。只有一个进程能写入模拟上传记录，另外三个收到 `WECHAT_TOKEN_INVALID`。测试还覆盖写入后进程崩溃的情形。
+
+```powershell
+.\.venv\Scripts\python -m pytest -q tests/test_wechat_multiprocess.py
+```
+
 看到“上传 1 条”后，打开 `data/demo-b50.png` 查看示例。
 
 [离线演示](scripts/demo.py) · [同步状态](src/nalmai/services/sync.py) · [成绩图](src/nalmai/services/b50.py) · [并发测试](tests/test_wechat_multiprocess.py)

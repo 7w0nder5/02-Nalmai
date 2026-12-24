@@ -14,6 +14,12 @@ python -m venv .venv
 .\.venv\Scripts\python scripts\demo.py
 ```
 
+[Run the concurrency test](tests/test_wechat_multiprocess.py) to release four workers after each has opened its own SQLite connection. One process records a simulated upload. The other three receive `WECHAT_TOKEN_INVALID`. A separate test kills the worker after the write and checks that a retry cannot repeat it.
+
+```powershell
+.\.venv\Scripts\python -m pytest -q tests/test_wechat_multiprocess.py
+```
+
 Open `data/demo-b50.png` to inspect the generated score card. This example needs no QQ account or arcade credentials. Keep import tokens and authorization links out of group chats. See the [Chinese deployment guide](README.md) before connecting a live service.
 
 For a live service, `NALMAI_HTTP_TIMEOUT_SECONDS` must be a positive finite number, `NALMAI_LOCAL_API_PORT` must be an integer from 1 through 65535, `NALMAI_QQ_EXPENSIVE_COOLDOWN_SECONDS` must be a non-negative finite number, and `NALMAI_QQ_MAX_CONCURRENT_EXPENSIVE` must be an integer of at least 1. Startup rejects invalid values before serving requests.

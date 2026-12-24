@@ -23,7 +23,26 @@ async def _wait_for_file(path: Path) -> None:
     await asyncio.wait_for(wait(), timeout=10)
 
 
-async def test_two_processes_execute_one_wechat_score_side_effect(tmp_path) -> None:
+@pytest.fixture
+def launch_worker():
+    # A failed barrier or assertion must not leave a child waiting for a file forever.
+    children = []
+
+    def launch(*args, **kwargs):
+        child = subprocess.Popen(*args, **kwargs)
+        children.append(child)
+        return child
+
+    try:
+        yield launch
+    finally:
+        for child in children:
+            if child.poll() is None:
+                child.kill()
+                child.communicate()
+
+
+async def _claimed_session(tmp_path: Path):
     database = tmp_path / "nalmai.sqlite3"
     repository = SqliteRepository(database)
     await repository.save(
@@ -48,7 +67,53 @@ async def test_two_processes_execute_one_wechat_score_side_effect(tmp_path) -> N
     issued = await service.issue("platform-1")
     _, token = await service.claim()
     repository.close()
+    return database, service, issued, token
 
+
+async def test_simultaneous_workers_share_one_claim(tmp_path, launch_worker) -> None:
+    database, _, _, token = await _claimed_session(tmp_path)
+    worker = Path(__file__).with_name("wechat_process_worker.py")
+    start = tmp_path / "start"
+    marker = tmp_path / "side-effect"
+    workers = []
+    ready = [tmp_path / f"ready-{index}" for index in range(4)]
+    for flag in ready:
+        workers.append(
+            launch_worker(
+                [
+                    sys.executable, str(worker), str(database), token, str(start),
+                    str(marker), str(flag), "normal", str(tmp_path / "unused-held"),
+                    str(tmp_path / "unused-release"),
+                ],
+                cwd=Path(__file__).resolve().parents[1],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+        )
+    await asyncio.gather(*(_wait_for_file(flag) for flag in ready))
+    start.write_text("go", encoding="ascii")
+    results = await asyncio.gather(
+        *(asyncio.to_thread(child.communicate, timeout=15) for child in workers)
+    )
+    winners = []
+    for child, (output, error) in zip(workers, results, strict=True):
+        assert child.returncode == 0, error
+        report = json.loads(output)
+        outcome = report["outcome"]
+        if outcome == "success":
+            # A Windows virtual environment can insert a launcher process.
+            winners.append(str(report["worker_pid"]))
+        else:
+            assert outcome == "WECHAT_TOKEN_INVALID"
+    assert len(winners) == 1
+    assert marker.read_text(encoding="ascii").splitlines() == winners
+
+
+async def test_two_processes_execute_one_wechat_score_side_effect(
+    tmp_path, launch_worker
+) -> None:
+    database, service, issued, token = await _claimed_session(tmp_path)
     first_start = tmp_path / "first-start"
     second_start = tmp_path / "second-start"
     side_effect = tmp_path / "side-effect"
@@ -58,7 +123,7 @@ async def test_two_processes_execute_one_wechat_score_side_effect(tmp_path) -> N
     release = tmp_path / "release"
     worker = Path(__file__).with_name("wechat_process_worker.py")
     common = [sys.executable, str(worker), str(database), token]
-    first = subprocess.Popen(
+    first = launch_worker(
         [
             *common,
             str(first_start),
@@ -93,7 +158,7 @@ async def test_two_processes_execute_one_wechat_score_side_effect(tmp_path) -> N
     finally:
         competing_repository.close()
 
-    second = subprocess.Popen(
+    second = launch_worker(
         [
             *common,
             str(second_start),
@@ -134,32 +199,10 @@ async def test_two_processes_execute_one_wechat_score_side_effect(tmp_path) -> N
         reopened.close()
 
 
-async def test_process_death_after_side_effect_blocks_automatic_retry(tmp_path) -> None:
-    database = tmp_path / "nalmai.sqlite3"
-    repository = SqliteRepository(database)
-    await repository.save(
-        UserBinding(
-            platform_user_id="platform-1",
-            claimed_qq="123456",
-            divingfish_username="divingfish-user",
-            credential_ciphertext=b"not-used-by-process-test",
-            credential_key_version="test-v1",
-            credential_mask="***",
-            bound_at=datetime.now(UTC),
-            credential_rotated_at=datetime.now(UTC),
-        )
-    )
-    service = WechatOAuthService(
-        repository,
-        repository,
-        object(),
-        object(),
-        "hmac-key",
-    )
-    await service.issue("platform-1")
-    _, token = await service.claim()
-    repository.close()
-
+async def test_process_death_after_side_effect_blocks_automatic_retry(
+    tmp_path, launch_worker
+) -> None:
+    database, service, _, token = await _claimed_session(tmp_path)
     start = tmp_path / "start"
     retry_start = tmp_path / "retry-start"
     side_effect = tmp_path / "side-effect"
@@ -174,7 +217,7 @@ async def test_process_death_after_side_effect_blocks_automatic_retry(tmp_path) 
         str(database),
         token,
     ]
-    crashed = subprocess.Popen(
+    crashed = launch_worker(
         [
             *common,
             str(start),
@@ -195,7 +238,7 @@ async def test_process_death_after_side_effect_blocks_automatic_retry(tmp_path) 
     assert crashed.returncode == 17, crashed_output
     assert len(side_effect.read_text(encoding="ascii").splitlines()) == 1
 
-    retry = subprocess.Popen(
+    retry = launch_worker(
         [
             *common,
             str(retry_start),
